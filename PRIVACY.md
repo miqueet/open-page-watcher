@@ -39,6 +39,12 @@ and turns the setting on for that watch only if that gets past the sign-in page.
 You can turn this off for any watch. Cookies are only ever sent to the watched
 site itself.
 
+When a check fails, or a plain `http://` page comes back different, the
+extension may ask up to 3 other https sites you already watch for their front
+page's headers (a HEAD request, without cookies), to tell whether your internet
+connection or a Wi-Fi sign-in page is to blame rather than the page. No other
+site or service is contacted for this.
+
 ## Permissions
 
 Access to a website is requested only when you add a watch for it, and is

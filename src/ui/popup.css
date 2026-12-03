@@ -11,3 +11,4 @@ h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: 
 ul { list-style: none; margin: 0; padding: 0; }
 li button { width: 100%; text-align: left; display: flex; gap: 8px; align-items: center; border: none; padding: 6px 4px; }
 li .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#connection { margin: 10px 12px 0; }

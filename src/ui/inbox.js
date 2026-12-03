@@ -18,6 +18,7 @@ import { historyCsv } from '../lib/csv.js';
 import { exportHistory, historyInFile, IMPORT_BATCH } from '../lib/history.js';
 import { SIGN_IN_MESSAGE } from '../lib/signin.js';
 import { SOUNDS, soundName, playSound } from '../lib/sounds.js';
+import { connectionState } from '../lib/network.js';
 import { siteRows, siteUrl } from '../lib/sites.js';
 
 const $ = (id) => document.getElementById(id);
@@ -677,7 +678,7 @@ function logView(log) {
   if (!log.length) return null;
   const rows = log.slice().reverse().map((e) => el('tr', {},
     el('td', {}, new Date(e.t).toLocaleString()),
-    el('td', { class: e.ok ? '' : 'error' }, e.ok ? (e.changed ? (e.alerted ? 'Changed, alerted' : 'Changed') : 'No change') : e.error,
+    el('td', { class: e.ok ? '' : (e.offline ? 'offline' : 'error') }, e.ok ? (e.changed ? (e.alerted ? 'Changed, alerted' : 'Changed') : 'No change') : e.error,
       e.note ? el('div', { class: 'hint' }, e.note) : null),
     el('td', { class: 'muted' }, e.via === 'live' ? 'live' : ''),
     el('td', { class: 'muted' }, `${(e.ms / 1000).toFixed(1)} s`)));
@@ -1807,10 +1808,42 @@ document.addEventListener('keydown', (e) => {
 
 // ---------------------------------------------------------------------------
 
+// No internet, or a Wi-Fi sign-in page answering instead of websites:
+// checks wait, and this says so (src/lib/network.js).
+async function renderConnection() {
+  const conn = connectionState((await chrome.storage.local.get('connection')).connection);
+  const box = $('connection');
+  box.hidden = !conn.offline;
+  if (!conn.offline) return box.replaceChildren();
+  const since = conn.since ? ` (since ${timeAgo(conn.since)})` : '';
+  box.replaceChildren(
+    el('span', {},
+      el('strong', {}, conn.reason === 'portal'
+        ? `This network is showing its own page instead of websites${since}.`
+        : `No internet connection${since}.`),
+      ' ',
+      conn.reason === 'portal'
+        ? 'It’s probably a Wi-Fi sign-in or captcha page. Checks are paused so that page isn’t saved as a change. Sign in to the network in a tab, and checks resume within a minute.'
+        : 'Checks are paused: nothing is saved, and no errors or alerts are counted. Checks that came due meanwhile run within a minute of the connection coming back.'),
+    el('button', {
+      onclick: async (e) => {
+        e.target.disabled = true;
+        try {
+          const { offline } = await call('retryConnection');
+          toast(offline ? 'Still no working connection.' : 'Connected. Checking the watches that are due.');
+        } catch (err) {
+          toast(err.message);
+        }
+        e.target.disabled = false;
+      },
+    }, 'Try again'));
+}
+
 let renderQueued = false;
 async function refresh() {
   [state.watches, state.policy] = await Promise.all([getWatches(), getPolicy()]);
   render();
+  renderConnection();
 }
 
 function render() {
@@ -1826,8 +1859,9 @@ function render() {
   renderDetail();
 }
 
-chrome.storage.onChanged.addListener((_, area) => {
+chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'managed') refresh();
+  if (area === 'local' && changes.connection) renderConnection();
 });
 
 onChanged((message) => {

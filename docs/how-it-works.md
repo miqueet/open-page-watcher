@@ -161,6 +161,44 @@ number in Settings) you get one "keeps failing" notification, at most every
 15 minutes. Sign-in pages and script-only placeholder pages are handled
 separately; see [Loading pages](loading-pages.md).
 
+### No internet, or a Wi-Fi sign-in page
+
+A check that fails because your computer has no working connection isn't the
+page's fault, so it's handled differently from the failures above:
+
+- **Nothing is saved, nothing alerts, and the failure isn't counted** toward
+  the "keeps failing" notification. The check log says "No internet
+  connection" or "The network showed its own page instead", in grey.
+- **Checks pause.** The inbox shows a banner ("No internet connection", or
+  "This network is showing its own page instead of websites") and the popup
+  shows a short note. No hidden tabs are opened while it lasts.
+- **Checks catch up.** The watches stay due, and run within a minute of the
+  connection coming back. **Try again** on the banner checks right away.
+
+How the extension tells the connection apart from the page:
+
+1. Chrome says it's offline (Wi-Fi off, cable out, airplane mode). That settles
+   it, and checks stop straight away.
+2. A check fails (the site can't be reached, the request times out, the page
+   isn't what was expected...). The extension then sends a small request to up
+   to 3 **other https sites you already watch** (the front page's headers only,
+   without cookies). If none of them answers either, the connection is the
+   problem, not the page.
+3. A Wi-Fi hotspot, hotel or airport network that wants you to sign in or
+   solve a captcha first (a "captive portal") answers for websites with its own
+   page. It can't do that for https pages, since it has no certificate for
+   them, so those just fail and are handled as in step 2. Over plain `http://`
+   it can, so before a new version of an `http://` page is saved, the
+   extension makes sure another https site answers. If none does, the page
+   that came back was the network's, and it's dropped.
+
+Nothing outside the sites you watch is ever contacted for this. If you only
+watch one site, there's nobody else to ask: a failure then counts like any
+other, unless Chrome says it's offline.
+
+If one site can't be reached while others answer, that's a real failure, with
+the message "Couldn't connect to example.com", and it counts as usual.
+
 ## Limits
 
 To keep checks fast and safe:

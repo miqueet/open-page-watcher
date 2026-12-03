@@ -1,5 +1,6 @@
 import { call, getWatches, requestAccess, timeAgo, el } from './api.js';
 import { isHttpUrl } from '../lib/watch.js';
+import { connectionState } from '../lib/network.js';
 import { getPolicy, checkSiteAllowed } from '../lib/policy.js';
 
 const inboxUrl = (hash = '') => chrome.runtime.getURL(`src/ui/inbox.html${hash}`);
@@ -21,6 +22,14 @@ async function init() {
   const url = tab?.url || '';
   $('page-title').textContent = tab?.title || 'This tab';
   $('page-url').textContent = url;
+
+  const conn = connectionState((await chrome.storage.local.get('connection')).connection);
+  if (conn.offline) {
+    $('connection').hidden = false;
+    $('connection').textContent = conn.reason === 'portal'
+      ? 'This network is showing a sign-in page instead of websites. Checks are paused until you’re signed in to it.'
+      : 'No internet connection. Checks are paused until it’s back.';
+  }
 
   const watches = await getWatches();
   if (!isHttpUrl(url)) {

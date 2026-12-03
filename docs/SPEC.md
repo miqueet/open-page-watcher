@@ -24,6 +24,7 @@ For how to use each feature, with examples, see the
 | Highlighted changes and history | Text, side-by-side, visual (sandboxed snapshot) and source views between any two saved versions |
 | Pop-up, sound and spoken alerts | Desktop notification with a plain summary of the change, a choice of six built-in sounds (made locally, nothing downloaded), read aloud (on-device voices only), toolbar badge |
 | Error alerts and check log | Alert after N failed checks in a row, and a log of the last 50 checks per watch |
+| No internet and Wi-Fi sign-in pages | Checks pause while Chrome is offline or no watched site answers; a captive portal's page is never saved as a change over http; nothing is counted as failed, and due checks catch up once the connection is back. Detected with Chrome's online state and HEAD requests to up to 3 other https sites the user watches, never a third party (src/lib/network.js) |
 | Feeds, PDFs, JSON | RSS/Atom and sitemaps one entry per line, PDF text, pretty-printed JSON |
 | Pause, check now, edit, duplicate, delete | Yes |
 | Import / export | JSON, optionally password protected, optionally with saved versions (history) |
@@ -237,6 +238,7 @@ These run on the device but were left out as security trade-offs:
   offscreen document and inside a rendered tab.
 - `src/lib/editors.js`: reads code editors' full text in hidden tabs.
 - `src/lib/diagnostics.js`: the per-watch diagnostics file (redacted by default).
+- `src/lib/network.js`: telling a missing connection or a Wi-Fi sign-in page from a broken page.
 - `src/lib/pdf.js`: dependency-free PDF text extraction.
 - `src/lib/feeds.js`: RSS, Atom and sitemap reading.
 - `src/lib/diff.js`: Myers diff (lines, then words).
