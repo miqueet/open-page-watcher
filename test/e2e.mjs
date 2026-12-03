@@ -6,6 +6,8 @@
 // The test copy of the extension pre-grants http://127.0.0.1/* because the
 // real permission prompt can't be clicked in an automated browser.
 import http from 'node:http';
+import https from 'node:https';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,7 +21,9 @@ const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
 const extDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opw-ext-'));
 for (const item of ['manifest.json', 'managed_schema.json', 'src', 'icons']) fs.cpSync(path.join(root, item), path.join(extDir, item), { recursive: true });
 const manifest = JSON.parse(fs.readFileSync(path.join(extDir, 'manifest.json')));
-manifest.host_permissions = ['http://127.0.0.1/*'];
+// https://localhost stands in for another site the user watches, which the
+// extension asks to tell a missing connection from a broken page.
+manifest.host_permissions = ['http://127.0.0.1/*', 'https://localhost/*'];
 fs.writeFileSync(path.join(extDir, 'manifest.json'), JSON.stringify(manifest));
 
 let price = '$10';
@@ -31,6 +35,9 @@ let feedItems = ['Hello world', 'Second post'];
 let styled = '<p>Sale ends <span>Friday</span></p>';
 let buyButton = '<button class="buy" data-ts="1">Add to cart</button>';
 let shotColor = 'green';
+// What the network does to /hotspot: 'site' (the real page), 'portal' (a
+// Wi-Fi sign-in page answers instead) or 'down' (the connection drops).
+let hotspot = 'site';
 // A made-up config for the code editor pages: indentation and blank lines
 // matter, and only its first lines are drawn, like real editors do.
 const editorConfig = ['global', '  daemon', '  maxconn 2000', '', 'defaults web', '  mode http', '',
@@ -240,6 +247,13 @@ const server = http.createServer((req, res) => {
     res.setHeader('content-type', 'application/json');
     return res.end(`${'['.repeat(3000)}${'1,'.repeat(5000)}1${']'.repeat(3000)}`);
   }
+  if (req.url === '/hotspot') {
+    if (hotspot === 'down') return req.socket.destroy();
+    res.setHeader('content-type', 'text/html');
+    return res.end(hotspot === 'portal'
+      ? '<!doctype html><title>Guest Wi-Fi</title><h1>Welcome</h1><p id="status">Accept the terms to get online</p>'
+      : `<!doctype html><title>Status</title><h1>Status</h1><p id="status">All systems normal</p>`);
+  }
   if (req.url === '/tracker.png') trackerHits++;
   res.statusCode = 404;
   res.end('nope');
@@ -247,12 +261,24 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${server.address().port}`;
 
+// Another https site: down at first (the connection is gone), then up.
+const tlsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opw-tls-'));
+execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost',
+  '-keyout', path.join(tlsDir, 'key.pem'), '-out', path.join(tlsDir, 'cert.pem')], { stdio: 'ignore' });
+const otherSite = https.createServer({
+  key: fs.readFileSync(path.join(tlsDir, 'key.pem')), cert: fs.readFileSync(path.join(tlsDir, 'cert.pem')),
+}, (req, res) => res.end('ok'));
+await new Promise((r) => otherSite.listen(0, '127.0.0.1', r));
+const otherPort = otherSite.address().port;
+await new Promise((r) => otherSite.close(r));
+
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'opw-profile-'));
 const context = await chromium.launchPersistentContext(userData, {
   headless: true,
   channel: 'chromium', // full Chromium; the headless shell can't load extensions
   executablePath: process.env.CHROMIUM || undefined,
-  args: [`--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`],
+  // The other https site has a made-up certificate.
+  args: [`--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`, '--ignore-certificate-errors'],
 });
 
 let failed = false;
@@ -1471,6 +1497,77 @@ try {
     await send({ type: 'deleteWatch', id: mine.id });
     await send({ type: 'deleteWatch', id: other.id });
     await page.evaluate(() => { location.hash = '#/'; });
+  });
+
+  await step('no internet or a Wi-Fi sign-in page: nothing saved, no errors, checks catch up', async () => {
+    const connection = () => page.evaluate(async () => (await chrome.storage.local.get('connection')).connection);
+    const logOf = (id) => page.evaluate(async (k) => (await chrome.storage.local.get(k))[k] || [], `log:${id}`);
+    hotspot = 'site';
+    const site = await send({ type: 'createWatch', watch: { url: `${base}/hotspot`, selectors: [{ type: 'css', expr: '#status' }] } });
+    await waitFor(async () => (await history(site.id)).length === 1);
+    // The only other site can't be asked yet, so its own failure counts.
+    const other = await send({ type: 'createWatch', watch: { url: `https://localhost:${otherPort}/`, name: 'Other site' } });
+    await waitFor(async () => (await watchOf(other.id)).errorCount === 1);
+    assert.match((await watchOf(other.id)).lastError, /^Couldn't connect to localhost\./);
+
+    // A Wi-Fi sign-in page answers instead of the site, and the other site
+    // can't be reached: not a change.
+    hotspot = 'portal';
+    await send({ type: 'checkNow', id: site.id });
+    assert.equal((await history(site.id)).length, 1, 'the sign-in page was not saved');
+    let w = await watchOf(site.id);
+    assert.equal(w.errorCount, 0);
+    assert.equal(w.lastError, '');
+    assert.equal(w.unread, false);
+    let last = (await logOf(site.id)).at(-1);
+    assert.equal(last.offline, true);
+    assert.match(last.error, /Wi-Fi sign-in/);
+    assert.equal((await connection()).reason, 'portal');
+    await page.evaluate(() => { location.hash = '#/'; });
+    await page.waitForSelector('#connection:not([hidden])');
+    assert.match(await page.textContent('#connection'), /showing its own page instead of websites/);
+
+    // The connection drops altogether.
+    hotspot = 'down';
+    await send({ type: 'checkNow', id: site.id });
+    w = await watchOf(site.id);
+    assert.equal(w.errorCount, 0);
+    assert.equal(w.lastError, '');
+    last = (await logOf(site.id)).at(-1);
+    assert.equal(last.offline, true);
+    assert.match(last.error, /^No internet connection/);
+    assert.equal((await connection()).reason, 'offline');
+    await page.waitForFunction(() => /No internet connection/.test(document.getElementById('connection').textContent));
+    const retry = await send({ type: 'retryConnection' });
+    assert.equal(retry.offline, true);
+
+    // Back online: the other site answers again, the banner goes and checks
+    // work as before.
+    hotspot = 'site';
+    await new Promise((r) => otherSite.listen(otherPort, '127.0.0.1', r));
+    try {
+      assert.equal((await send({ type: 'retryConnection' })).offline, false);
+      assert.equal((await connection()).offline, false);
+      await page.waitForSelector('#connection', { state: 'hidden' });
+      await send({ type: 'checkNow', id: other.id });
+      assert.equal((await watchOf(other.id)).errorCount, 0);
+      // A real change over http is saved once another site confirms the connection.
+      hotspot = 'portal';
+      await send({ type: 'checkNow', id: site.id });
+      assert.equal((await history(site.id)).length, 2);
+      assert.equal((await watchOf(site.id)).unread, true);
+      // A site that's down while others answer is a real failure.
+      hotspot = 'down';
+      await send({ type: 'checkNow', id: site.id });
+      w = await watchOf(site.id);
+      assert.equal(w.errorCount, 1);
+      assert.match(w.lastError, /^Couldn't connect to 127\.0\.0\.1\./);
+    } finally {
+      hotspot = 'site';
+      await new Promise((r) => otherSite.close(r));
+      await send({ type: 'deleteWatch', id: site.id });
+      await send({ type: 'deleteWatch', id: other.id });
+    }
   });
 
   await step('popup renders', async () => {

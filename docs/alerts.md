@@ -334,3 +334,6 @@ default), at most once every 15 minutes. Failing means the site is down, the
 check timed out, or the selected parts weren't found (often a redesign). Pages
 asking you to sign in are handled differently; see
 [Loading pages](loading-pages.md#pages-behind-a-sign-in).
+Checks that fail only because your computer had no internet connection, or
+because a Wi-Fi sign-in page answered instead, don't count; see
+[How it works](how-it-works.md#no-internet-or-a-wi-fi-sign-in-page).

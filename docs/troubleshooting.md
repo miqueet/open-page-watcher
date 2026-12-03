@@ -17,6 +17,9 @@ alerted.
 | The page asked you to sign in… | The check landed on a sign-in page | Sign in to the site in Chrome, then **Check now**. See [Pages behind a sign-in](loading-pages.md#pages-behind-a-sign-in) |
 | The page needs its scripts to run to show its content: … | Downloading gave a placeholder or an empty app shell | Answer the question on the watch: hidden tab, cookies, or keep as downloaded |
 | The site answered with HTTP 403 / 404 / 500… | The server refused or failed. 404: the page moved. 403: the site blocks automated visits or needs a sign-in. 429: too many requests | 404: update the address. 403: try **Send my cookies** or a hidden tab. 429 or 5xx: check less often |
+| No internet connection. Nothing was saved… | In the check log, in grey. The computer had no working connection when this check ran | Nothing. The check runs again once the connection is back. See [No internet or a Wi-Fi sign-in page](#no-internet-or-a-wi-fi-sign-in-page) |
+| The network showed its own page instead… | In the check log, in grey. The network answered with its own page, usually a Wi-Fi sign-in or captcha page | Open any website in a tab, sign in to the network, then click **Try again** on the inbox banner |
+| Couldn't connect to example.com… | This site couldn't be reached while other sites could | If the site is only reachable at work or over a VPN, connect to it. Otherwise the site may be down; it usually comes back |
 | The site took longer than 30 seconds to respond | The site is slow or down | Usually temporary. If it keeps happening, check less often |
 | The page took longer than 45 seconds to load | Hidden-tab mode: the page never finished loading | Try Download mode, or a shorter wait |
 | The page is larger than 25 MB | Too big to download and read safely | Click **Read it in a hidden tab** on the watch: a hidden tab has no size limit. Or watch a feed or API of the site instead |
@@ -97,6 +100,25 @@ Number rules and the chart use the first number in the watched text unless the
 rule's **Which number** box says otherwise. Type a regex there that finds the
 number, such as `Price:\s*(\S+)`, or select just the number on the page.
 See [Which number](alerts.md#which-number).
+
+## No internet or a Wi-Fi sign-in page
+
+When the connection drops, the inbox shows **No internet connection** at the
+top, and checks pause instead of failing: nothing is saved, nothing alerts and
+the "keeps failing" count doesn't go up. Once the connection is back (Chrome
+reconnects, or another site you watch answers again), the checks that came due
+meanwhile run within a minute. **Try again** checks right away.
+
+On a hotspot, hotel or airport Wi-Fi that wants you to sign in or accept terms
+first, the banner says **This network is showing its own page instead of
+websites**. That page isn't saved as a change to your watches. Open any website
+in a tab, sign in to the network, then click **Try again**.
+
+The extension tells these apart from a broken page by asking up to 3 other
+https sites you watch whether they answer; see
+[How it works](how-it-works.md#no-internet-or-a-wi-fi-sign-in-page). With only
+one site watched there's nobody else to ask, so a failure counts as usual
+unless Chrome itself says it's offline.
 
 ## "Checks stopped while my computer was asleep"
 

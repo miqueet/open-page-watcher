@@ -26,6 +26,9 @@ import {
 import { isSitePattern } from './lib/sites.js';
 import { cleanHistory, mergeHistory, IMPORT_BATCH } from './lib/history.js';
 import { readLimited, MAX_PAGE_BYTES, MAX_PDF_BYTES } from './lib/readlimit.js';
+import {
+  isNetworkError, connectionUnrelated, probeOrigins, anyReachable, connectionState, connectionMessage, REACHABLE_CACHE_MS,
+} from './lib/network.js';
 
 const TICK_ALARM = 'tick';
 const FETCH_TIMEOUT_MS = 30_000;
@@ -63,14 +66,27 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   flushAlerts().catch((e) => console.warn('Held alerts failed', e));
 });
 
+// Chrome tells the extension when it loses or regains its network: checks
+// stop right away, and the ones that came due meanwhile run once it's back.
+self.addEventListener('offline', () => {
+  setConnection({ offline: true, reason: 'offline' }).catch(() => {});
+});
+self.addEventListener('online', () => {
+  runDueChecks();
+});
+
 async function runDueChecks() {
+  // Without a working connection, checks wait (they stay due) instead of
+  // failing, and no hidden tabs are opened.
+  if (!(await connectionReady())) return;
   const now = Date.now();
   const policy = await getPolicy();
   const due = Object.values(await getWatches())
     .filter((w) => isDue(applyPolicy(policy, w), now) && !inFlight.has(w.id))
     .sort((a, b) => a.lastCheckedAt - b.lastCheckedAt);
   const workers = Array.from({ length: Math.min(MAX_CONCURRENT, due.length) }, async () => {
-    while (due.length) await checkWatch(due.shift().id, { scheduled: true });
+    // Stop as soon as a check finds the connection gone; the rest stay due.
+    while (due.length && !connectionDown) await checkWatch(due.shift().id, { scheduled: true });
   });
   await Promise.all(workers);
 }
@@ -157,6 +173,7 @@ async function checkWatch(id, { via = 'schedule', tabId, scheduled = false } = {
     let scripts = '';
     let cookiesTurnedOn = false;
     let redirectBlocked = false;
+    let network = false;
     try {
       checkSiteAllowed(policy, watch.url);
       const granted = await hasSiteAccess(watch.url);
@@ -182,11 +199,19 @@ async function checkWatch(id, { via = 'schedule', tabId, scheduled = false } = {
       result.text = postProcess(result.text, watch);
     } catch (e) {
       error = e?.message || String(e);
+      network = isNetworkError(e);
       signIn = e?.signIn === true;
       redirectBlocked = e?.redirectBlocked === true;
       if (signIn) error = signInMessage(watch, policy, { redirectBlocked });
       scripts = e?.scriptsNeeded || '';
       if (scripts && !renderAllowed(policy)) error += " Your organization doesn't allow reading pages in a hidden tab.";
+    }
+    // A failed check may only mean the connection is down, or that a Wi-Fi
+    // sign-in page answered instead of the site: then it isn't counted.
+    if (error && !connectionUnrelated(error)) {
+      const down = await connectionDownFor(watch.url, { network });
+      if (down) return await recordNoConnection(watch, down, { via, started });
+      if (network) error = unreachableMessage(watch.url, error);
     }
     await record(watch, result, error, {
       via, started, signIn, scripts, cookiesTurnedOn, redirectBlocked,
@@ -194,6 +219,100 @@ async function checkWatch(id, { via = 'schedule', tabId, scheduled = false } = {
   } finally {
     inFlight.delete(id);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Connection: no internet, or a Wi-Fi sign-in page (src/lib/network.js)
+
+let connectionDown = false; // mirrors the stored state, for running checks
+let reachableAt = 0; // when another site last answered
+let lastProbeOrigin = '';
+
+// Whether the connection, rather than the page, is the problem with a check
+// of `url`. Returns '' (the connection works, or nobody else could be asked),
+// 'offline' or 'portal' (the network answered, but not the site).
+async function connectionDownFor(url, { network = false } = {}) {
+  if (!navigator.onLine) return 'offline';
+  const works = await connectionWorks(url);
+  if (works !== false) return '';
+  return network ? 'offline' : 'portal';
+}
+
+// Asks a few other https sites the user watches whether they answer.
+// true: one did; false: none did; null: there are no other sites to ask.
+async function connectionWorks(excludeUrl = '') {
+  if (!navigator.onLine) return false;
+  if (Date.now() - reachableAt < REACHABLE_CACHE_MS) return true;
+  const urls = [
+    ...Object.values(await getWatches()).map((w) => w.url),
+    ...(await getKeptSites()).map((p) => p.replace(/\*$/, '')),
+  ];
+  const candidates = probeOrigins(urls, { exclude: excludeUrl, after: lastProbeOrigin, limit: 10 });
+  const origins = [];
+  for (const origin of candidates) {
+    if (origins.length >= 3) break;
+    if (await hasSiteAccess(`${origin}/`)) origins.push(origin);
+  }
+  if (origins.length) lastProbeOrigin = origins[origins.length - 1];
+  const works = await anyReachable(origins);
+  if (works) reachableAt = Date.now();
+  return works;
+}
+
+async function getConnection() {
+  return connectionState((await chrome.storage.local.get('connection')).connection);
+}
+
+// Saves the connection state (shown in the inbox) when it changes. Coming
+// back online runs the checks that came due meanwhile.
+async function setConnection(next, { resume = true } = {}) {
+  const now = Date.now();
+  const before = await getConnection();
+  const state = next.offline
+    ? { offline: true, reason: next.reason, since: before.offline ? before.since : now }
+    : { offline: false };
+  connectionDown = state.offline;
+  if (!state.offline) reachableAt = now;
+  else reachableAt = 0;
+  if (before.offline === state.offline && before.reason === state.reason) return;
+  await chrome.storage.local.set({ connection: state });
+  await broadcast({ type: 'connection' });
+  if (resume && before.offline && !state.offline) runDueChecks();
+}
+
+// Before the timer runs checks: false while there's no working connection.
+// While it's down, a few other sites are asked once a minute, so checks
+// resume by themselves within a minute of the connection coming back.
+async function connectionReady() {
+  const state = await getConnection();
+  connectionDown = state.offline;
+  if (!navigator.onLine) {
+    await setConnection({ offline: true, reason: 'offline' });
+    return false;
+  }
+  if (!state.offline) return true;
+  if ((await connectionWorks()) === false) return false;
+  await setConnection({ offline: false }, { resume: false });
+  return true;
+}
+
+// The check didn't reach the site: logged, but nothing saved, no alert, and
+// not counted as a failed check. The watch stays due, so it's checked again
+// as soon as the connection is back.
+async function recordNoConnection(watch, reason, { via, started }) {
+  const now = Date.now();
+  await setConnection({ offline: true, reason });
+  await appendLog(watch.id, {
+    t: now, ok: false, changed: false, alerted: false, offline: true,
+    error: connectionMessage({ offline: true, reason }), ms: now - started, via,
+  });
+  await broadcast({ type: 'changed', id: watch.id });
+}
+
+// The site itself couldn't be reached while other sites could.
+function unreachableMessage(url, error) {
+  if (!/failed to fetch|networkerror|showing error page/i.test(error)) return error;
+  return `Couldn't connect to ${new URL(url).hostname}. The site may be down, or only reachable on another network (like a VPN).`;
 }
 
 // Runs a check the way the watch's schedule would, without saving anything
@@ -330,6 +449,15 @@ async function record(watch, result, error, {
     if (diff && (diff.resized || diff.percent >= watch.screenshotThreshold)) shotOnly = diff;
   }
   const changed = textChanged || formatOnly || markupOnly || Boolean(shotOnly);
+  // Over plain http, a Wi-Fi sign-in page can answer in place of the site.
+  // Before saving what looks like a new version, make sure the connection
+  // really reaches the internet (https pages can't be faked that way).
+  if (changed && new URL(watch.url).protocol === 'http:') {
+    const down = await connectionDownFor(watch.url, { network: false });
+    if (down) return recordNoConnection(watch, down, { via, started });
+  }
+  // A check got through, so the connection is back.
+  if ((await getConnection()).offline) await setConnection({ offline: false });
   // The way the page is loaded just changed: this version is the new starting
   // point, not a change to alert about.
   // Code editors read in full for the first time give a new starting point
@@ -1406,6 +1534,14 @@ async function addWatches(list) {
 const CONTENT_FIELDS = ['url', 'selectors', 'excludes', 'regexFilter', 'mode', 'includeFrames'];
 
 const uiHandlers = {
+  // "Try again" on the inbox's no-connection banner.
+  async retryConnection() {
+    reachableAt = 0;
+    const ready = await connectionReady();
+    if (ready) runDueChecks();
+    return { offline: !ready };
+  },
+
   async createWatch({ watch }) {
     const clean = await enforcePolicy(sanitizeWatch(watch));
     await addWatches([clean]);
